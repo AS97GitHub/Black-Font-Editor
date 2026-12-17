@@ -208,6 +208,50 @@ class BlackFont:
                          glyph.height, glyph.bearing_x, glyph.bearing_y, glyph.advance)
         struct.pack_into("<H", self.data, glyph.offset + 0x1C, glyph.code)
 
+    def add_glyph_alias(self, source_index: int, code: int) -> int:
+        """Add a character record that reuses another glyph's atlas cell and metrics."""
+        if not 0 < code <= 0xFFFF:
+            raise ValueError("Character code must be in U+0001…U+FFFF")
+        if any(g.code == code for g in self.glyphs()):
+            raise ValueError(f"U+{code:04X} already has a glyph record")
+        source = self.glyph(source_index)
+        end_index = self.end_index
+        insert_index = end_index if end_index is not None else self.glyph_count
+        insert_at = GLYPH_RECORDS + insert_index * GLYPH_STRIDE
+        record = bytearray(self.data[source.offset:source.offset + GLYPH_STRIDE])
+        struct.pack_into("<H", record, 0x1C, code)
+        self.data[insert_at:insert_at] = record
+        self.texture_offset += GLYPH_STRIDE
+        struct.pack_into("<I", self.data, 4, self.texture_offset)
+        self.pixel_offset += GLYPH_STRIDE
+        self.glyph_count += 1
+        # All existing pointer targets at/after the insertion moved with the data.
+        for slot in range(129):
+            at = GLYPH_TABLE + slot * 4
+            target = self.u32(at)
+            if target >= insert_at:
+                struct.pack_into("<I", self.data, at, target + GLYPH_STRIDE)
+        return insert_index
+
+    def delete_glyph(self, index: int) -> Glyph:
+        """Remove a glyph record while preserving the texture and repairing pointers."""
+        glyph = self.glyph(index)
+        if index == self.end_index:
+            raise ValueError("The terminal no-glyph record cannot be deleted")
+        at = GLYPH_RECORDS + index * GLYPH_STRIDE
+        del self.data[at:at + GLYPH_STRIDE]
+        self.texture_offset -= GLYPH_STRIDE
+        self.pixel_offset -= GLYPH_STRIDE
+        struct.pack_into("<I", self.data, 4, self.texture_offset)
+        self.glyph_count -= 1
+        for slot in range(129):
+            pointer_at = GLYPH_TABLE + slot * 4
+            target = self.u32(pointer_at)
+            if target > at:
+                struct.pack_into("<I", self.data, pointer_at, target - GLYPH_STRIDE)
+        self.rebuild_pointer_table()
+        return glyph
+
     def texture_image(self) -> Image.Image:
         """Decode the atlas. DXT3 (0x0E) and DXT5 (0x0F) are read, like the launcher."""
         payload = bytes(self.data[self.pixel_offset:])

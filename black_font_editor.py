@@ -178,6 +178,10 @@ def setup_theme(root: tk.Tk) -> dict:
               arrowcolor=[("disabled", c["disabled"])],
               bordercolor=[("active", c["button_border_hover"])])
 
+    style.configure("Delete.TButton")
+    style.map("Delete.TButton",
+              bordercolor=[("active", "#ff3030")])
+
     for name in ("TEntry", "TCombobox", "TSpinbox"):
         style.configure(name, fieldbackground=c["field"], foreground=c["fg"],
                         bordercolor=c["border"], darkcolor=c["field"], lightcolor=c["field"],
@@ -418,6 +422,56 @@ def _themed_dialog(title, message, icon, buttons, default, cancel, parent=None):
     buttons_widgets[default].focus_set()
     dlg.wait_window()
     return result["key"]
+
+
+def _themed_askstring(title, prompt, parent=None):
+    """Modal text prompt using the editor's ttk theme and application palette."""
+    parent = parent or _APP_ROOT
+    c = PALETTE
+    dlg = tk.Toplevel(parent)
+    dlg.withdraw()
+    dlg.title(title)
+    dlg.configure(background=c["bg"])
+    dlg.resizable(False, False)
+    if parent is not None:
+        dlg.transient(parent.winfo_toplevel())
+    dlg._icon_photo = apply_window_icon(dlg, _ICON_PATH)
+    result = {"value": None}
+    body = ttk.Frame(dlg, padding=(16, 14, 16, 8))
+    body.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(body, text=prompt, wraplength=420, justify=tk.LEFT).pack(anchor="w", pady=(0, 8))
+    entry = ttk.Entry(body, width=38)
+    entry.pack(fill=tk.X)
+    row = ttk.Frame(dlg, padding=(16, 4, 16, 14))
+    row.pack(fill=tk.X)
+
+    def finish(accepted):
+        if accepted:
+            result["value"] = entry.get()
+        dlg.destroy()
+
+    ttk.Button(row, text="Cancel", width=10, command=lambda: finish(False)).pack(side=tk.RIGHT, padx=(6, 0))
+    ttk.Button(row, text="OK", width=10, command=lambda: finish(True)).pack(side=tk.RIGHT)
+    dlg.bind("<Return>", lambda _event: finish(True))
+    dlg.bind("<Escape>", lambda _event: finish(False))
+    dlg.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+    dlg.update_idletasks()
+    w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+    if parent is not None and parent.winfo_viewable():
+        top = parent.winfo_toplevel()
+        x = top.winfo_rootx() + (top.winfo_width() - w) // 2
+        y = top.winfo_rooty() + (top.winfo_height() - h) // 2
+    else:
+        x = (dlg.winfo_screenwidth() - w) // 2
+        y = (dlg.winfo_screenheight() - h) // 2
+    dlg.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+    set_dark_titlebar(dlg)
+    dlg.deiconify()
+    dlg.wait_visibility()
+    dlg.grab_set()
+    entry.focus_set()
+    dlg.wait_window()
+    return result["value"]
 
 
 class _MessageBoxes:
@@ -666,6 +720,11 @@ class BlackFontEditor:
         bar.pack(side=tk.RIGHT, fill=tk.Y)
         self.glyph_list.bind("<<ListboxSelect>>", self.select_from_list)
 
+        ttk.Button(glyph_tab, text="Add character using selected glyph…",
+                   command=self.add_glyph_alias).pack(fill=tk.X, padx=2, pady=2)
+        ttk.Button(glyph_tab, text="Delete selected glyph…", style="Delete.TButton",
+                   command=self.delete_selected_glyph).pack(fill=tk.X, padx=2, pady=2)
+
         pframe = ttk.Frame(pointer_tab)
         pframe.pack(fill=tk.BOTH, expand=True)
         self.pointer_list = tk.Listbox(pframe, font=self.mono_font, exportselection=False, borderwidth=0, relief="flat")
@@ -761,7 +820,7 @@ class BlackFontEditor:
         bg_frame.pack(fill=tk.X, padx=(0, 4), pady=4)
 
         self.bg_var = tk.StringVar(value="#000000")
-        self.bg_enabled = tk.BooleanVar(value=True)
+        self.bg_enabled = tk.BooleanVar(value=False)
         self.show_border_var = tk.BooleanVar(value=False)
         self.preview_contrast = tk.DoubleVar(value=1.0)
 
@@ -779,7 +838,7 @@ class BlackFontEditor:
         contrast_row = ttk.Frame(bg_frame)
         contrast_row.pack(fill=tk.X, padx=2, pady=(0, 2))
         self.contrast_scale = ttk.Scale(
-            contrast_row, from_=0.30, to=1.70, orient=tk.HORIZONTAL,
+            contrast_row, from_=0.30, to=1.00, orient=tk.HORIZONTAL,
             variable=self.preview_contrast, command=self.on_preview_contrast_changed,
         )
         self.contrast_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
@@ -1134,6 +1193,74 @@ class BlackFontEditor:
         if not 0 <= code <= 0xFFFF:
             raise ValueError("Character must be a single character from U+0000…U+FFFF")
         return code
+
+    def add_glyph_alias(self) -> None:
+        if self.font is None or self.selected_index is None:
+            messagebox.showinfo("Add character", "Select a glyph first.")
+            return
+        value = _themed_askstring(
+            "Add character",
+            "Enter one character or a code point (for example U+0401):",
+            parent=self.root,
+        )
+        if value is None:
+            return
+        try:
+            code = self.parse_code(value)
+            source_index = self.selected_index
+            new_index = self.font.add_glyph_alias(source_index, code)
+        except ValueError as exc:
+            messagebox.showerror("Cannot add character", str(exc))
+            return
+        self.glyph_list.delete(0, tk.END)
+        for glyph in self.font.glyphs():
+            self.glyph_list.insert(tk.END, glyph.label)
+        self.info_var.set(self.info_var.get().replace(
+            f"Glyph record slots: {self.font.glyph_count - 1}",
+            f"Glyph record slots: {self.font.glyph_count}",
+        ).replace(f"Texture header: 0x{self.font.texture_offset - 0x28:X}",
+                  f"Texture header: 0x{self.font.texture_offset:X}"))
+        self.refresh_pointer_list()
+        self.redraw()
+        self.select_glyph(new_index)
+        self._mark_modified(f"Added U+{code:04X} using glyph #{source_index}")
+
+    def delete_selected_glyph(self) -> None:
+        if self.font is None or self.selected_index is None:
+            messagebox.showinfo("Delete glyph", "Select a glyph first.")
+            return
+        index = self.selected_index
+        glyph = self.font.glyph(index)
+        if index == self.font.end_index:
+            messagebox.showerror(
+                "Cannot delete glyph",
+                "This is the terminal no-glyph record used to stop character lookup.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete glyph",
+            f"Delete glyph #{index} (U+{glyph.code:04X})?\n\n"
+            "The atlas pixels remain in place; only this character record is removed.",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.font.delete_glyph(index)
+        except ValueError as exc:
+            messagebox.showerror("Cannot delete glyph", str(exc))
+            return
+        self.glyph_list.delete(0, tk.END)
+        for item in self.font.glyphs():
+            self.glyph_list.insert(tk.END, item.label)
+        self.info_var.set(self.info_var.get().replace(
+            f"Glyph record slots: {self.font.glyph_count + 1}",
+            f"Glyph record slots: {self.font.glyph_count}",
+        ).replace(f"Texture header: 0x{self.font.texture_offset + 0x28:X}",
+                  f"Texture header: 0x{self.font.texture_offset:X}"))
+        self.refresh_pointer_list()
+        self.redraw()
+        self.select_glyph(min(index, self.font.glyph_count - 1))
+        self._mark_modified(f"Deleted glyph #{index} (U+{glyph.code:04X})")
 
     def apply_properties(self) -> None:
         if not self.font or self.selected_index is None:
